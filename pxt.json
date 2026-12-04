@@ -1,0 +1,9 @@
+{
+    "name": "pxt-mechdog-vision",
+    "public": true,
+    "version": "0.1.0",
+    "description": "MechDog ESP32-S3 颜色识别",
+    "dependencies": { "core": "*" },
+    "files": ["main.ts", "README.md"],
+    "supportedTargets": ["microbit"]
+}
