@@ -16,15 +16,47 @@ iic1 = Hiwonder_IIC.IIC(1)
 
 # Port 1 is the micro:bit slave interface; port 2 hosts the camera.
 camera = None
-latest_sample = (0, 0)
+camera_address = None
+# Single-card calibration on the 0x52 camera; red also produced 3 briefly.
+slot_to_rgb = {0: 0, 1: 4, 2: 1, 3: 1, 5: 2}
+NO_RGB = 8
+camera_status = "starting"
+latest_sample = (0, 0, camera_status)
 
 
 def read_color_frame():
-  global camera
+  global camera, camera_address, camera_status
   try:
+    if camera_address is None:
+      # Older host libraries may only expose the vendor camera interface.
+      scan = getattr(iic1, "scan", None)
+      if scan is None:
+        camera_address = 0x53
+      else:
+        addresses = scan()
+        if 0x52 in addresses:
+          camera_address = 0x52
+        elif 0x53 in addresses:
+          camera_address = 0x53
+        else:
+          camera_status = "no camera: " + repr(addresses)
+          return 0
+    if camera_address == 0x52:
+      slots = 0
+      for reg in range(3):
+        data = iic1.readfrom_mem(0x52, reg, 4)
+        if data is None or len(data) != 4:
+          raise ValueError("invalid camera slot")
+        if data[2] > 0:
+          slots |= 1 << reg
+      camera_status = "0x52 slots=" + str(slots)
+      if slots not in slot_to_rgb:
+        return 0
+      return slot_to_rgb[slots] or NO_RGB
     if camera is None:
       camera = Hiwonder_IIC.ESP32S3Cam(iic1)
     colors = camera.color_recognition()
+    camera_status = "0x53 colors=" + repr(colors)
     # Raw C5 replies contain five color slots followed by two padding bytes.
     if len(colors) == 7:
       colors = colors[:5]
@@ -38,10 +70,12 @@ def read_color_frame():
       mask |= 2
     if camera.BLUE in colors:
       mask |= 4
-    return 0x5600 | mask
-  except Exception:
+    return mask or NO_RGB
+  except Exception as error:
     # Retry initialization if the camera was absent at boot or reconnected.
+    camera_status = "camera error: " + repr(error)
     camera = None
+    camera_address = None
     return 0
 
 
@@ -49,7 +83,7 @@ def poll_camera():
   global latest_sample
   while True:
     frame = read_color_frame()
-    latest_sample = (ticks_ms(), frame)
+    latest_sample = (ticks_ms(), frame, camera_status)
     sleep_ms(100)
 
 
@@ -67,6 +101,9 @@ def iic_rec():
   global data
   
   power_count = 0
+  last_report = ticks_ms()
+  previous_frame = None
+  print("VISION ACTION: compact frames ready")
   
   while True:
     if iic.is_change():
@@ -86,8 +123,9 @@ def iic_rec():
             run_state = 6
             data = rec
           elif i == 7:
-            run_state = 7
             data = rec
+            run_state = 7
+            print("VISION ACTION: command", rec)
           elif i == 8:
               run_state = 8
         else:
@@ -97,8 +135,18 @@ def iic_rec():
       power_count = 0
       iic.set_power_value(Hiwonder.Battery_power())
       # This vision-only profile uses the existing 16-bit 0x0A mailbox.
-      sample_time, frame = latest_sample
-      iic.set_Sonar_distance(frame if ticks_diff(ticks_ms(), sample_time) < 600 else 0)
+      sample_time, frame, status = latest_sample
+      if ticks_diff(ticks_ms(), sample_time) >= 600:
+        frame = 0
+      try:
+        iic.set_Sonar_distance(frame)
+        write_error = None
+      except Exception as error:
+        write_error = repr(error)
+      if frame != previous_frame or ticks_diff(ticks_ms(), last_report) >= 3000:
+        print("VISION ACTION:", status, "requested=", frame, "write_error=", write_error)
+        previous_frame = frame
+        last_report = ticks_ms()
     sleep_ms(20)
 
 
@@ -179,8 +227,8 @@ def run():
           sleep_ms(50)
         step = 0
         # An action received during playback is pending for the next loop.
-    except:
-      print("error")
+    except Exception as error:
+      print("MechDog action error:", repr(error))
 
 Hiwonder.startMain(iic_rec)
 Hiwonder.startMain(run)

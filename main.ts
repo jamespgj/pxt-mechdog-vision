@@ -16,8 +16,15 @@ namespace mechdogVision {
     export function update(): void {
         pins.i2cWriteNumber(0x32, 0x0a, NumberFormat.UInt8LE)
         const frame = pins.i2cReadNumber(0x32, NumberFormat.UInt16LE)
-        // 0x5600..0x5607 are valid snapshots from the vision bridge.
-        detected = (frame & 0xfff8) == 0x5600 ? frame & 7 : 0
+        // Compact frames use 1..7 for RGB, 8 for no target and 0 for errors.
+        // Also accept tagged frames from older vision hosts.
+        if (frame >= 1 && frame <= 7) {
+            detected = frame
+        } else if ((frame & 0xfff8) == 0x5600) {
+            detected = frame & 7
+        } else {
+            detected = 0
+        }
     }
 
     /** 判断最近一次读取时是否看到了选定颜色。 */
